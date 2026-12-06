@@ -7,6 +7,29 @@ All notable changes to this project will be documented in this file.
 `Unreleased`_
 =============
 
+Added
+-----
+- Decoders have a ``flush()`` method, like the encoders and the pure-Python implementation.
+
+Fixed
+-----
+- Use-after-free and double free when ``flush()`` is called twice, or ``encode()``/``decode()``
+  is called after ``flush()``: the working buffer was freed but its pointer was kept.
+- Memory leak: the working buffer was never freed when an encoder/decoder was deallocated.
+- Free of the working buffer on a failed output allocation, which left a dangling pointer.
+- Overlapping ``memcpy`` when reusing the working buffer.
+- IA64 decoder lost 5 to 15 trailing bytes (``readAhead`` was 4 instead of 16).
+- Decoders passed the last instruction through unconverted when it was split across
+  ``decode()`` calls (end-of-stream check was off by one).
+- Encoders could emit up to 4 unconverted bytes in the middle of the stream around 2 GiB of input.
+- Module clear released ``IA64Encoder``/``SparcDecoder`` twice instead of ``IA64Decoder``/``SparcEncoder``.
+- Pure-Python fallback: ``IA64Encoder``/``IA64Decoder`` were missing, so importing it always failed.
+- Pure-Python fallback: PPC and SPARC filters reset their stream position on every call.
+- Pure-Python fallback: x86 filter skipped an opcode at the last position of the buffer.
+- Pure-Python fallback: ``flush()`` did not consume the buffer, and the decoder dropped data
+  when the stream end arrived in small chunks.
+- ``test_fuzzer`` fed the whole input on every iteration instead of each chunk.
+
 v1.0.8_
 =======
 
