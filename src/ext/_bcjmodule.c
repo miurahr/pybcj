@@ -85,6 +85,10 @@ BCJFilter_new(PyTypeObject *type, PyObject *args, PyObject *kwds) {
 
 static void
 BCJFilter_dealloc(BCJFilter *self) {
+    if (self->buffer != NULL) {
+        PyMem_Free(self->buffer);
+        self->buffer = NULL;
+    }
     if (self->lock) {
         PyThread_free_lock(self->lock);
     }
@@ -143,9 +147,9 @@ BCJFilter_do_filter(BCJFilter *self, Py_buffer *data) {
         // allocate new buffer when current buffer is smaller than required.
         SizeT carrySize = self->bufSize - self->bufPos;
         SizeT newSize = data->len + carrySize;
-        if (self->bufSize == newSize) {
-            // reuse buffer
-            memcpy(self->buffer, self->buffer + self->bufPos, carrySize);
+        if (self->buffer != NULL && self->bufSize == newSize) {
+            // reuse buffer; carry data and its destination may overlap
+            memmove(self->buffer, self->buffer + self->bufPos, carrySize);
             memcpy(self->buffer + carrySize, data->buf, data->len);
             self->bufPos = 0;
         } else {
@@ -154,7 +158,9 @@ BCJFilter_do_filter(BCJFilter *self, Py_buffer *data) {
                 PyErr_NoMemory();
                 goto error;
             }
-            memcpy(tmp, self->buffer + self->bufPos, carrySize);
+            if (carrySize > 0) {
+                memcpy(tmp, self->buffer + self->bufPos, carrySize);
+            }
             if (self->buffer != NULL) {
                 PyMem_Free(self->buffer);
             }
@@ -184,17 +190,16 @@ BCJFilter_do_filter(BCJFilter *self, Py_buffer *data) {
     }
 
     SizeT outLen = BCJFilter_do_method(self);
-    if (self->remiaining <= self->readAhead) {
-        // flush all the data
+    if (!self->isEncoder && self->remiaining < self->readAhead) {
+        // Less than one instruction unit remains in the stream, so no
+        // more conversion is possible: flush all the data.
         outLen = self->bufSize - self->bufPos;
     }
 
     PyObject *result = PyBytes_FromStringAndSize(NULL, outLen);
     if (result == NULL) {
-        if (self->buffer != NULL) {
-            PyMem_Free(self->buffer);
-        }
-        PyErr_NoMemory();
+        // Keep self->buffer intact: it is still owned by self and is
+        // released by a later flush() or by dealloc.
         goto error;
     }
     char *posi = PyBytes_AS_STRING(result);
@@ -216,30 +221,44 @@ BCJFilter_do_flush(BCJFilter *self) {
     ACQUIRE_LOCK(self);
     if (self->bufPos == self->bufSize) {
         result = PyBytes_FromStringAndSize(NULL, 0);
+        if (result == NULL) {
+            goto error;
+        }
     } else {
-        SizeT out_len = BCJFilter_do_method(self);
+        BCJFilter_do_method(self);
         // override with all remaining data
-        out_len = self->bufSize - self->bufPos;
+        SizeT out_len = self->bufSize - self->bufPos;
         result = PyBytes_FromStringAndSize(NULL, out_len);
         if (result == NULL) {
-            if (self->buffer != NULL) {
-                PyMem_Free(self->buffer);
-            }
-            PyErr_NoMemory();
+            // Keep self->buffer intact; it is released by dealloc.
             goto error;
         }
         char *posi = PyBytes_AS_STRING(result);
         memcpy(posi, (const char *) self->buffer + self->bufPos, out_len);
-        if (self->buffer != NULL) {
-            PyMem_Free(self->buffer);
-        }
     }
+    // All data has been handed out. Release the working buffer and reset
+    // the bookkeeping, so that a repeated flush() or a later
+    // encode()/decode() never touches the freed memory.
+    if (self->buffer != NULL) {
+        PyMem_Free(self->buffer);
+        self->buffer = NULL;
+    }
+    self->bufSize = 0;
+    self->bufPos = 0;
     RELEASE_LOCK(self);
     return result;
 
     error:
     RELEASE_LOCK(self);
     return NULL;
+}
+
+PyDoc_STRVAR(BCJFilter_flush_doc,
+"Return all remaining buffered data and reset the internal buffer.");
+
+static PyObject *
+BCJFilter_flush(BCJFilter *self, PyObject *Py_UNUSED(ignored)) {
+    return BCJFilter_do_flush(self);
 }
 
 /*
@@ -654,7 +673,7 @@ IA64Encoder_init(BCJFilter *self, PyObject *args, PyObject *kwargs) {
     }
     self->inited = 1;
     self->method = ia64;
-    self->readAhead = 4;
+    self->readAhead = 16;
     self->isEncoder = True;
     self->remiaining = INT_MAX;
     return 0;
@@ -710,7 +729,7 @@ IA64Decoder_init(BCJFilter *self, PyObject *args, PyObject *kwargs) {
     }
     self->inited = 1;
     self->method = ia64;
-    self->readAhead = 4;
+    self->readAhead = 16;
     self->isEncoder = False;
     self->remiaining = (size_t)size;
     if ((unsigned long long)self->remiaining != size) {
@@ -890,6 +909,8 @@ static PyType_Spec BCJEncoder_type_spec = {
 static PyMethodDef BCJDecoder_methods[] = {
         {"decode",     (PyCFunction) BCJDecoder_decode,
                              METH_VARARGS | METH_KEYWORDS, BCJDecoder_decode_doc},
+        {"flush",      (PyCFunction) BCJFilter_flush,
+                             METH_NOARGS,                  BCJFilter_flush_doc},
         {"__reduce__", (PyCFunction) reduce_cannot_pickle,
                              METH_NOARGS,                  reduce_cannot_pickle_doc},
         {NULL,         NULL, 0,                            NULL}
@@ -940,6 +961,8 @@ static PyType_Spec ARMEncoder_type_spec = {
 static PyMethodDef ARMDecoder_methods[] = {
         {"decode",     (PyCFunction) ARMDecoder_decode,
                              METH_VARARGS | METH_KEYWORDS, ARMDecoder_decode_doc},
+        {"flush",      (PyCFunction) BCJFilter_flush,
+                             METH_NOARGS,                  BCJFilter_flush_doc},
         {"__reduce__", (PyCFunction) reduce_cannot_pickle,
                              METH_NOARGS,                  reduce_cannot_pickle_doc},
         {NULL,         NULL, 0,                            NULL}
@@ -990,6 +1013,8 @@ static PyType_Spec ARMTEncoder_type_spec = {
 static PyMethodDef ARMTDecoder_methods[] = {
         {"decode",     (PyCFunction) ARMTDecoder_decode,
                              METH_VARARGS | METH_KEYWORDS, ARMTDecoder_decode_doc},
+        {"flush",      (PyCFunction) BCJFilter_flush,
+                             METH_NOARGS,                  BCJFilter_flush_doc},
         {"__reduce__", (PyCFunction) reduce_cannot_pickle,
                              METH_NOARGS,                reduce_cannot_pickle_doc},
         {NULL,         NULL, 0,                          NULL}
@@ -1040,6 +1065,8 @@ static PyType_Spec PPCEncoder_type_spec = {
 static PyMethodDef PPCDecoder_methods[] = {
         {"decode",     (PyCFunction) PPCDecoder_decode,
                              METH_VARARGS | METH_KEYWORDS, PPCDecoder_decode_doc},
+        {"flush",      (PyCFunction) BCJFilter_flush,
+                             METH_NOARGS,                  BCJFilter_flush_doc},
         {"__reduce__", (PyCFunction) reduce_cannot_pickle,
                              METH_NOARGS,               reduce_cannot_pickle_doc},
         {NULL,         NULL, 0,                         NULL}
@@ -1090,6 +1117,8 @@ static PyType_Spec IA64Encoder_type_spec = {
 static PyMethodDef IA64Decoder_methods[] = {
         {"decode",     (PyCFunction) IA64Decoder_decode,
                              METH_VARARGS | METH_KEYWORDS, IA64Decoder_decode_doc},
+        {"flush",      (PyCFunction) BCJFilter_flush,
+                             METH_NOARGS,                  BCJFilter_flush_doc},
         {"__reduce__", (PyCFunction) reduce_cannot_pickle,
                              METH_NOARGS,                reduce_cannot_pickle_doc},
         {NULL,         NULL, 0,                            NULL}
@@ -1140,6 +1169,8 @@ static PyType_Spec SparcEncoder_type_spec = {
 static PyMethodDef SparcDecoder_methods[] = {
         {"decode",     (PyCFunction) SparcDecoder_decode,
                              METH_VARARGS | METH_KEYWORDS, SparcDecoder_decode_doc},
+        {"flush",      (PyCFunction) BCJFilter_flush,
+                             METH_NOARGS,                  BCJFilter_flush_doc},
         {"__reduce__", (PyCFunction) reduce_cannot_pickle,
                              METH_NOARGS,                reduce_cannot_pickle_doc},
         {NULL,         NULL, 0,                            NULL}
@@ -1214,8 +1245,8 @@ _bcj_clear(PyObject *module) {
     Py_CLEAR(static_state.PPCEncoder_type);
     Py_CLEAR(static_state.PPCDecoder_type);
     Py_CLEAR(static_state.IA64Encoder_type);
-    Py_CLEAR(static_state.IA64Encoder_type);
-    Py_CLEAR(static_state.SparcDecoder_type);
+    Py_CLEAR(static_state.IA64Decoder_type);
+    Py_CLEAR(static_state.SparcEncoder_type);
     Py_CLEAR(static_state.SparcDecoder_type);
     return 0;
 }
