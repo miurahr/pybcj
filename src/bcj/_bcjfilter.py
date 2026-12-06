@@ -40,7 +40,7 @@ class BCJFilter:
                 dest = (((0 - ((dest >> 22) & 1)) << 22) & 0x3FFFFFFF) | (dest & 0x3FFFFF) | 0x40000000
                 self.buffer[i : i + 4] = struct.pack(">L", dest)
             i += 4
-        self.current_position = i
+        self.current_position += i
         return i
 
     def ppc_code(self) -> int:
@@ -59,7 +59,7 @@ class BCJFilter:
                 dest = (0x48 << 24) | (dest & 0x03FFFFFF) | 1
                 self.buffer[i : i + 4] = struct.pack(">L", dest)
             i += 4
-        self.current_position = i
+        self.current_position += i
         return i
 
     def _unpack_thumb(self, b: Union[bytearray, bytes, memoryview]) -> int:
@@ -110,6 +110,44 @@ class BCJFilter:
         self.current_position += i
         return i
 
+    def ia64_code(self) -> int:
+        """
+        The code algorithm from LZMA-SDK's BraIA64.c
+        :return: buffer position
+        """
+        size: int = len(self.buffer)
+        if size < 16:
+            return 0
+        buf = self.buffer
+        i: int = 0
+        while i <= size - 16:
+            m: int = (0x334B0000 >> (buf[i] & 0x1E)) & 3
+            if m:
+                m += 1
+                while m <= 4:
+                    p: int = i + m * 5 - 8
+                    if ((buf[p + 3] >> m) & 15) == 5 and (((buf[p - 1] | (buf[p] << 8)) >> m) & 0x70) == 0:
+                        raw = struct.unpack("<L", buf[p : p + 4])[0]
+                        v = raw >> m
+                        v = (v & 0xFFFFF) | ((v & (1 << 23)) >> 3)
+                        v <<= 4
+                        distance = self.current_position + i
+                        if self.is_encoder:
+                            v = (v + distance) & 0xFFFFFFFF
+                        else:
+                            v = (v - distance) & 0xFFFFFFFF
+                        v >>= 4
+                        v &= 0x1FFFFF
+                        v += 0x700000
+                        v &= 0x8FFFFF
+                        raw &= ~(0x8FFFFF << m) & 0xFFFFFFFF
+                        raw |= v << m
+                        buf[p : p + 4] = struct.pack("<L", raw)
+                    m += 1
+            i += 16
+        self.current_position += i
+        return i
+
     def x86_code(self) -> int:
         """
         The code algorithm from liblzma/simple/x86.c
@@ -134,9 +172,9 @@ class BCJFilter:
             #     continue
             # --
             if pos1 >= 0:
-                pos1 = self.buffer.find(0xE9, buffer_pos, limit)
+                pos1 = self.buffer.find(0xE9, buffer_pos, limit + 1)
             if pos2 >= 0:
-                pos2 = self.buffer.find(0xE8, buffer_pos, limit)
+                pos2 = self.buffer.find(0xE8, buffer_pos, limit + 1)
             if pos1 < 0 and pos2 < 0:
                 buffer_pos = limit + 1
                 break
@@ -193,10 +231,12 @@ class BCJFilter:
     def decode(self, data: Union[bytes, bytearray, memoryview], max_length: int = -1) -> bytes:
         self.buffer.extend(data)
         pos: int = self._method()
-        if self.current_position > self.stream_size - self._readahead:
-            offset: int = self.stream_size - self.current_position
-            tmp = bytes(self.buffer[: pos + offset])
-            self.current_position = self.stream_size
+        remaining: int = self.stream_size - self.current_position
+        if remaining < self._readahead:
+            # Less than one instruction unit remains, so nothing more can be
+            # converted: pass through what we have, up to the stream size.
+            tmp = bytes(self.buffer[: pos + max(remaining, 0)])
+            self.current_position += len(tmp) - pos
             self.buffer = bytearray()
         else:
             tmp = bytes(self.buffer[:pos])
@@ -211,7 +251,10 @@ class BCJFilter:
         return tmp
 
     def flush(self) -> bytes:
-        return bytes(self.buffer)
+        tmp = bytes(self.buffer)
+        self.current_position += len(self.buffer)
+        self.buffer = bytearray()
+        return tmp
 
 
 class BCJDecoder(BCJFilter):
@@ -252,6 +295,16 @@ class ARMTDecoder(BCJFilter):
 class ARMTEncoder(BCJFilter):
     def __init__(self):
         super().__init__(self.armt_code, 4, True)
+
+
+class IA64Decoder(BCJFilter):
+    def __init__(self, size: int):
+        super().__init__(self.ia64_code, 16, False, size)
+
+
+class IA64Encoder(BCJFilter):
+    def __init__(self):
+        super().__init__(self.ia64_code, 16, True)
 
 
 class ARMDecoder(BCJFilter):
