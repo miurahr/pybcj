@@ -10,6 +10,7 @@ All notable changes to this project will be documented in this file.
 Added
 -----
 - Decoders have a ``flush()`` method, like the encoders and the pure-Python implementation.
+- Add support for Python 3.15
 
 Fixed
 -----
