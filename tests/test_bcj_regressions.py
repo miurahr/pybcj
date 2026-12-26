@@ -54,7 +54,7 @@ def encode(impl, name, data, chunk):
 def decode(impl, name, data, size, chunk):
     dec = getattr(impl, name + "Decoder")(size)
     out = b"".join(dec.decode(data[i : i + chunk]) for i in range(0, len(data), chunk))
-    return out + dec.flush()
+    return out
 
 
 def test_python_fallback_exports_everything():
@@ -123,6 +123,51 @@ def test_flush_twice_and_reuse(impl, name):
     dec.decode(b"D" * 40)
     dec.flush()
     assert dec.flush() == b""
+
+
+@pytest.mark.skipif(_bcj is None, reason="C extension not available")
+def test_flush_partial_unit_c_and_python_agree():
+    # flush() hands out an incomplete unit: the stream position must move past
+    # it, so that both implementations continue in the same way.
+    for tail in range(5):
+        outputs = []
+        for impl in (_bcj, _bcjfilter):
+            enc = impl.BCJEncoder()
+            out = enc.encode(b"\x90" * tail) + enc.flush()
+            out += enc.encode(PATTERN["BCJ"] + b"\x90" * 4) + enc.flush()
+            outputs.append(out)
+        assert outputs[0] == outputs[1], tail
+    for impl in (_bcj, _bcjfilter):
+        dec = impl.ARMDecoder(10)
+        assert dec.decode(b"abc") == b""
+        assert dec.flush() == b"abc"
+        # the declared size is reached, so nothing may be held back
+        assert dec.decode(b"1234567") == b"1234567"
+
+
+@pytest.mark.skipif(_bcj is None, reason="C extension not available")
+@pytest.mark.parametrize("name", FILTERS)
+def test_reuse_after_partial_flush_c_and_python_agree(name):
+    # After flush() hands out a partial unit, the stream position is no longer
+    # a multiple of the unit size. Both implementations must convert the
+    # following data in the same way.
+    pat = PATTERN[name]
+    for tail in range(1, UNIT[name]):
+        for chunk in (1, 3, 64):
+            data = b"\x00" * tail + (b"\x00" * 3 + pat) * 8
+            outputs = []
+            for impl in (_bcj, _bcjfilter):
+                enc = getattr(impl, name + "Encoder")()
+                out = enc.encode(data[:tail]) + enc.flush()
+                for i in range(tail, len(data), chunk):
+                    out += enc.encode(data[i : i + chunk])
+                out += enc.flush()
+                dec = getattr(impl, name + "Decoder")(len(data))
+                back = dec.decode(out[:tail]) + dec.flush()
+                for i in range(tail, len(out), chunk):
+                    back += dec.decode(out[i : i + chunk])
+                outputs.append((out, back))
+            assert outputs[0] == outputs[1], (tail, chunk)
 
 
 @pytest.mark.skipif(_bcj is None, reason="C extension not available")

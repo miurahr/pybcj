@@ -189,17 +189,23 @@ BCJFilter_do_filter(BCJFilter *self, Py_buffer *data) {
         return result;
     }
 
+    // Allocate before converting: the conversion is done in place, so a
+    // failure after it would make a later flush() convert the data twice.
+    PyObject *result = PyBytes_FromStringAndSize(NULL, self->bufSize - self->bufPos);
+    if (result == NULL) {
+        // Keep self->buffer intact: it is still owned by self and is
+        // released by a later flush() or by dealloc.
+        goto error;
+    }
     SizeT outLen = BCJFilter_do_method(self);
     if (!self->isEncoder && self->remiaining < self->readAhead) {
         // Less than one instruction unit remains in the stream, so no
         // more conversion is possible: flush all the data.
         outLen = self->bufSize - self->bufPos;
     }
-
-    PyObject *result = PyBytes_FromStringAndSize(NULL, outLen);
-    if (result == NULL) {
-        // Keep self->buffer intact: it is still owned by self and is
-        // released by a later flush() or by dealloc.
+    if (_PyBytes_Resize(&result, (Py_ssize_t) outLen) < 0) {
+        // The data is already converted: drop it rather than convert it again.
+        self->bufPos += outLen;
         goto error;
     }
     char *posi = PyBytes_AS_STRING(result);
@@ -225,14 +231,20 @@ BCJFilter_do_flush(BCJFilter *self) {
             goto error;
         }
     } else {
-        BCJFilter_do_method(self);
-        // override with all remaining data
         SizeT out_len = self->bufSize - self->bufPos;
         result = PyBytes_FromStringAndSize(NULL, out_len);
         if (result == NULL) {
-            // Keep self->buffer intact; it is released by dealloc.
+            // Nothing has been converted yet, so flush() can be retried.
             goto error;
         }
+        // The unconverted tail is handed out too, so move the stream
+        // position past it.
+        SizeT tail = out_len - BCJFilter_do_method(self);
+        self->ip += (UInt32) tail;
+        if (!self->isEncoder) {
+            self->remiaining -= (tail < self->remiaining) ? tail : self->remiaining;
+        }
+        self->state = (tail > 2) ? 0 : (self->state & 7) >> tail;
         char *posi = PyBytes_AS_STRING(result);
         memcpy(posi, (const char *) self->buffer + self->bufPos, out_len);
     }

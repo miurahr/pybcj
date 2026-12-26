@@ -50,13 +50,15 @@ class BCJFilter:
             # PowerPC branch 6(48) 24(Offset) 1(Abs) 1(Link)
             distance: int = self.current_position + i
             if self.buffer[i] & 0xFC == 0x48 and self.buffer[i + 3] & 0x03 == 1:
-                src = struct.unpack(">L", self.buffer[i : i + 4])[0] & 0x3FFFFFC
+                # Same arithmetic as PPC_Convert: the low two bits take part in
+                # the sum, which matters when the stream position is not a
+                # multiple of 4 (after flush()).
+                src = struct.unpack(">L", self.buffer[i : i + 4])[0] & 0x03FFFFFF
                 if self.is_encoder:
                     dest = src + distance
                 else:
                     dest = src - distance
-                # lsb = int(self.buffer[i + 3]) & 0x03 == 1
-                dest = (0x48 << 24) | (dest & 0x03FFFFFF) | 1
+                dest = (0x48 << 24) | (dest & 0x03FFFFFF)
                 self.buffer[i : i + 4] = struct.pack(">L", dest)
             i += 4
         self.current_position += i
@@ -81,13 +83,14 @@ class BCJFilter:
         i: int = 0
         while i <= limit:
             if self.buffer[i + 1] & 0xF8 == 0xF0 and self.buffer[i + 3] & 0xF8 == 0xF8:
-                src = self._unpack_thumb(self.buffer[i : i + 4]) << 1
-                distance: int = self.current_position + i + 4
+                # Same arithmetic as ARMT_Convert: the distance is halved first,
+                # which matters when the stream position is odd (after flush()).
+                src = self._unpack_thumb(self.buffer[i : i + 4])
+                distance: int = (self.current_position + i + 4) >> 1
                 if self.is_encoder:
                     dest = src + distance
                 else:
                     dest = src - distance
-                dest >>= 1
                 self.buffer[i : i + 4] = self._pack_thumb(dest)
                 i += 2
             i += 2

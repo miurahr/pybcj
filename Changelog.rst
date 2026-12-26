@@ -23,7 +23,7 @@ Fixed
 - Decoders passed the last instruction through unconverted when it was split across
   ``decode()`` calls (end-of-stream check was off by one).
 - Encoders could emit up to 4 unconverted bytes in the middle of the stream around 2 GiB of input.
-- Module clear released ``IA64Encoder``/``SparcDecoder`` twice instead of ``IA64Decoder``/``SparcEncoder``.
+- Module clear never released its references to ``IA64Decoder`` and ``SparcEncoder``.
 - Pure-Python fallback: ``IA64Encoder``/``IA64Decoder`` were missing, so importing it always failed.
 - Pure-Python fallback: PPC and SPARC filters reset their stream position on every call.
 - Pure-Python fallback: x86 filter skipped an opcode at the last position of the buffer.
