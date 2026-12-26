@@ -29,6 +29,8 @@ Fixed
 - Pure-Python fallback: x86 filter skipped an opcode at the last position of the buffer.
 - Pure-Python fallback: ``flush()`` did not consume the buffer, and the decoder dropped data
   when the stream end arrived in small chunks.
+- Decoders converted bytes beyond the declared size together with the end of the stream, which
+  could corrupt its last bytes, for example when AES padding follows the data.
 - ``test_fuzzer`` fed the whole input on every iteration instead of each chunk.
 
 v1.0.8_

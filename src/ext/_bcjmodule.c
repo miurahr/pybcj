@@ -111,6 +111,15 @@ BCJFilter_do_method(BCJFilter *self) {
     Byte* buf = self->buffer + self->bufPos;
     SizeT size = self->bufSize - self->bufPos;
 
+    // Bytes beyond the declared stream size, such as cipher padding, must not
+    // take part in the conversion.
+    if (!self->isEncoder && size > self->remiaining) {
+        size = self->remiaining;
+    }
+    if (size == 0) {
+        return 0;
+    }
+
     switch (self->method) {
         case x86:
             outLen = x86_Convert(buf, size, self->ip, &self->state, self->isEncoder);

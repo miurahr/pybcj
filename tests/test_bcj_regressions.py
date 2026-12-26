@@ -137,6 +137,23 @@ def test_c_and_python_agree(name):
         assert decode(_bcjfilter, name, c_out, len(data), 89) == data
 
 
+@pytest.mark.parametrize("impl", IMPLS)
+@pytest.mark.parametrize("name", FILTERS)
+def test_decoder_ignores_data_beyond_declared_size(impl, name):
+    # The input can be longer than the declared size, e.g. AES padding. The
+    # surplus must not complete an instruction that the encoder never saw.
+    unit = UNIT[name]
+    pattern = PATTERN[name]
+    for cut in range(1, len(pattern)):
+        # the stream ends in the middle of an instruction, the surplus completes it
+        data = pattern * (1200 // len(pattern)) + pattern[:cut]
+        padded = encode(impl, name, data, len(data)) + pattern[cut:] + bytes(16)
+        for chunk in (1, 3, unit - 1, unit, unit + 1, len(padded)):
+            dec = getattr(impl, name + "Decoder")(len(data))
+            out = b"".join(dec.decode(padded[i : i + chunk]) for i in range(0, len(padded), chunk))
+            assert out[: len(data)] == data, (cut, chunk)
+
+
 def test_public_api_has_decoder_flush():
     for name in FILTERS:
         assert callable(getattr(getattr(bcj, name + "Decoder"), "flush"))

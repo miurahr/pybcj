@@ -230,6 +230,9 @@ class BCJFilter:
 
     def decode(self, data: Union[bytes, bytearray, memoryview], max_length: int = -1) -> bytes:
         self.buffer.extend(data)
+        # Bytes beyond the declared stream size, such as cipher padding, must
+        # not take part in the conversion.
+        del self.buffer[max(self.stream_size - self.current_position, 0) :]
         pos: int = self._method()
         remaining: int = self.stream_size - self.current_position
         if remaining < self._readahead:
