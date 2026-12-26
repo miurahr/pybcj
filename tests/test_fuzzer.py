@@ -16,7 +16,7 @@ def test_fuzzer(obj, bufsize):
     f = io.BytesIO(obj)
     data = f.read(bufsize)
     while len(data) > 0:
-        filtered += encoder.encode(obj)
+        filtered += encoder.encode(data)
         data = f.read(bufsize)
     filtered += encoder.flush()
     decoder = bcj.BCJDecoder(length)
@@ -24,6 +24,6 @@ def test_fuzzer(obj, bufsize):
     f = io.BytesIO(filtered)
     data = f.read(bufsize)
     while len(data) > 0:
-        result += decoder.decode(filtered)
+        result += decoder.decode(data)
         data = f.read(bufsize)
     assert result == obj
